@@ -1,0 +1,44 @@
+name: Claude Code Cost Report
+
+# Run on PRs that change Claude Code transcripts checked into the repo,
+# or on demand via workflow_dispatch.
+on:
+  pull_request:
+    paths:
+      - "transcripts/**/*.jsonl"
+  workflow_dispatch:
+    inputs:
+      transcript_path:
+        description: "Path to a transcript .jsonl or a directory of transcripts."
+        required: true
+        default: "transcripts/"
+
+permissions:
+  contents: read
+  pull-requests: write  # required so the action can post the report as a PR comment
+
+jobs:
+  cc-cost:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Run cc-cost
+        id: cccost
+        uses: lob-labs/cc-cost-action@v1
+        with:
+          # Either a single .jsonl file or a directory containing transcripts.
+          path: ${{ github.event.inputs.transcript_path || 'transcripts/' }}
+          top: "10"
+          diagnose: "true"
+          # comment-on-pr defaults to true; set false to skip PR comments.
+          # comment-on-pr: "false"
+
+      - name: Print report path
+        run: |
+          echo "Report written to: ${{ steps.cccost.outputs.report-path }}"
+
+      # The full markdown report is also available as steps.cccost.outputs.report.
+      # It will additionally appear in the workflow run summary
+      # (Actions tab > the run > Summary).

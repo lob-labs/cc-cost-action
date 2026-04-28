@@ -1,0 +1,97 @@
+name: "cc-cost"
+description: "Analyze Claude Code transcript JSONL files and report token cost, cache hit rate, and tool usage."
+author: "lob-labs"
+branding:
+  icon: "dollar-sign"
+  color: "green"
+
+inputs:
+  path:
+    description: "Path to a Claude Code transcript .jsonl file or a directory containing transcripts."
+    required: true
+  top:
+    description: "Show top N most expensive sessions (0 = all)."
+    required: false
+    default: "5"
+  diagnose:
+    description: "If 'true', include detailed cost-optimization recommendations."
+    required: false
+    default: "false"
+  python-version:
+    description: "Python version to use for cc-cost."
+    required: false
+    default: "3.11"
+  cc-cost-ref:
+    description: "Git ref (branch, tag, or commit SHA) of lob-labs/cc-cost to download."
+    required: false
+    default: "main"
+  comment-on-pr:
+    description: "If 'true' and the workflow is running on a pull_request event, post the markdown report as a PR comment. Requires permissions: pull-requests: write and GITHUB_TOKEN to be available."
+    required: false
+    default: "true"
+
+outputs:
+  report:
+    description: "The cc-cost markdown report."
+    value: ${{ steps.run-cc-cost.outputs.report }}
+  report-path:
+    description: "Filesystem path to the markdown report file."
+    value: ${{ steps.run-cc-cost.outputs.report-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Download cc-cost
+      shell: bash
+      env:
+        CC_COST_REF: ${{ inputs.cc-cost-ref }}
+      run: |
+        set -euo pipefail
+        DEST="${RUNNER_TEMP}/cc_cost.py"
+        URL="https://raw.githubusercontent.com/lob-labs/cc-cost/${CC_COST_REF}/cc_cost.py"
+        echo "Downloading cc-cost from ${URL}"
+        curl -fsSL --retry 3 --retry-delay 2 "$URL" -o "$DEST"
+        chmod +x "$DEST"
+        echo "CC_COST_SCRIPT=$DEST" >> "$GITHUB_ENV"
+
+    - name: Run cc-cost
+      id: run-cc-cost
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_TOP: ${{ inputs.top }}
+        INPUT_DIAGNOSE: ${{ inputs.diagnose }}
+        CC_COST_SCRIPT: ${{ env.CC_COST_SCRIPT }}
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/scripts/run.sh"
+
+    - name: Append report to step summary
+      shell: bash
+      if: always() && steps.run-cc-cost.outputs.report-path != ''
+      run: |
+        set -euo pipefail
+        REPORT_PATH="${{ steps.run-cc-cost.outputs.report-path }}"
+        if [ -f "$REPORT_PATH" ]; then
+          cat "$REPORT_PATH" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Comment on PR
+      if: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' && steps.run-cc-cost.outputs.report-path != '' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPORT_PATH: ${{ steps.run-cc-cost.outputs.report-path }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "$REPORT_PATH" ]; then
+          echo "Report file not found at $REPORT_PATH; skipping PR comment."
+          exit 0
+        fi
+        gh pr comment "$PR_NUMBER" --body-file "$REPORT_PATH" --repo "${GITHUB_REPOSITORY}"
